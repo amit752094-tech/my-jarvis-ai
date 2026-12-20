@@ -18,6 +18,13 @@ assert.deepEqual(kinds('run the tests please'), ['code']);
 assert.deepEqual(kinds('git push my changes'), ['code']);
 assert.deepEqual(kinds('tidy up the files in my downloads folder'), ['code']);
 
+// Math, assignments, and competitive coding route to the strong code model
+assert.deepEqual(kinds('solve this differential equation for me'), ['code']);
+assert.deepEqual(kinds('help me with this calculus problem'), ['code']);
+assert.deepEqual(kinds('do this leetcode problem in python'), ['code']);
+assert.deepEqual(kinds('do questions 1 to 15 on this page'), ['code']);
+assert.deepEqual(kinds('complete my math assignment'), ['code']);
+
 // Drawing and web
 assert.deepEqual(kinds('draw a diagram of how DNS works'), ['draw']);
 assert.deepEqual(kinds('what is the latest news about the election'), ['web']);
@@ -40,6 +47,7 @@ assert.ok(!jobKinds('what is an agent?').includes('agents'));
 // Tools that mean a job is under way
 assert.equal(kindOfTool('run_command'), 'code');
 assert.equal(kindOfTool('act_in_app'), 'computer');
+assert.equal(kindOfTool('read_screen_ocr'), 'computer');
 assert.equal(kindOfTool('web_search'), 'web');
 assert.equal(kindOfTool('remember_commitment'), null);
 

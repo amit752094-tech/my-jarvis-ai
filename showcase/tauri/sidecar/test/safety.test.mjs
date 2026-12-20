@@ -196,6 +196,7 @@ console.log('safety tests: passed');
   assert.deepEqual(redactArgs('act_in_app', { steps: { do: 'type', text: 'hunter2' } }).steps, '[object, 30 chars]');
   assert.deepEqual(redactArgs('act_in_app', { target: 'Safari' }).steps, [], 'no steps at all');
   assert.deepEqual(redactArgs('act_in_app', { steps: [null, { do: 'type', text: 'abc' }] }).steps, [null, { do: 'type', text: '[3 chars]' }], 'a step that is not an object is left as it is');
+  assert.deepEqual(redactArgs('act_in_app', { target: 'Chrome', steps: [{ do: 'paste', text: 'def solve(): return 42', replace: true }] }), { target: 'Chrome', steps: [{ do: 'paste', text: '[22 chars]', replace: true }] }, 'paste step text is redacted');
   console.log('log redaction tests: passed');
 }
 

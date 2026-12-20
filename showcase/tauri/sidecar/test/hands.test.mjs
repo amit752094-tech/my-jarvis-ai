@@ -24,7 +24,8 @@ if (a[0] === 'act' && JSON.parse(a[1]).app === 'HopTest') {
 if (a[0] === 'find-text') o = { ok: true, matches: [{ text: a[2], match: 'exact', role: 'button', bounds: [100, 100, 80, 24], window: win }] };
 if (a[0] === 'ui') o = { ok: true, window: win, controls: [], texts: [], note: 'Nothing to list.' };
 if (a[0] === 'front') { if (win.slowFront) { const t = Date.now(); while (Date.now() - t < 2000); } o = { ok: true, app: win.app, title: win.title, ...(win.url ? { url: win.url } : {}) }; }
-if (a[0] === 'capture') { fs.writeFileSync(a[1], 'x'); o = { ok: true, file: a[1], window: win, pixels: [800, 600] }; }
+if (a[0] === 'ocr') o = { ok: true, window: win, text: a.includes('--crop') ? 'x^2 + 3x + 2 = 0' : 'Question 1: solve x^2 + 3x + 2 = 0' };
+if (a[0] === 'capture') { fs.writeFileSync(a[1], 'x'); o = { ok: true, file: a[1], window: win, pixels: [800, 600], ...(a.includes('--crop') ? { area: [0, 120, 800, 300] } : {}) }; }
 console.log(JSON.stringify(o));
 `);
 process.env.JARVIS_HANDS = fake;
@@ -361,6 +362,27 @@ assert.match(opened, /no app called "NoSuchAppJarvisTest"/, 'treated as a link o
     await send(); await send();
     assert.equal(asks, want, `${JSON.stringify(opts)}: ${want} yes asked for two sends`);
   }
+}
+// Zoomed screenshot with region uses PNG + --crop; read_screen_ocr runs ocr (with/without region); act_in_app accepts paste.
+if (process.platform === 'darwin') {
+  fs.writeFileSync(log, '');
+  const zoomed = await tool('take_screenshot').execute({ target: 'TextEdit', region: { x: 0, y: 0.2, w: 1, h: 0.5 } }, ctx);
+  assert.match(zoomed.content[0].text, /zoomed region/);
+  assert.equal(zoomed.content[1].mediaType, 'image/png');
+  const cap = calls().find((c) => c[0] === 'capture');
+  assert.ok(cap[1].endsWith('.png') && cap[4] === '--crop' && cap[5] === '0,0.2,1,0.5', `zoomed capture args: ${JSON.stringify(cap)}`);
+}
+{
+  fs.writeFileSync(log, '');
+  const fullOcr = await tool('read_screen_ocr').execute({ target: 'TextEdit' }, ctx);
+  assert.match(fullOcr, /Question 1: solve x\^2 \+ 3x \+ 2 = 0/);
+  const zoomOcr = await tool('read_screen_ocr').execute({ target: 'TextEdit', region: { x: 0.1, y: 0.2, w: 0.5, h: 0.3 } }, ctx);
+  assert.match(zoomOcr, /zoomed region OCR/);
+  assert.match(zoomOcr, /x\^2 \+ 3x \+ 2 = 0/);
+  const pasteRes = await tool('act_in_app').execute({ target: 'TextEdit', steps: [{ do: 'paste', text: 'x = 1', replace: true }] }, ctx);
+  assert.match(pasteRes, /paste/);
+  const pasteAct = calls().find((c) => c[0] === 'act');
+  assert.deepEqual(JSON.parse(pasteAct[1]).steps, [{ do: 'paste', text: 'x = 1', replace: true }]);
 }
 fs.rmSync(dir, { recursive: true, force: true });
 console.log('hands tests: passed');

@@ -50,9 +50,13 @@ process.on('message', (m) => {
 
 function end(ok, error) {
   clearInterval(beat);
+  clearInterval(toolBeat);
   send({ t: 'end', ok, ...(error ? { error } : {}) }, () => process.exit(0));
 }
 const beat = setInterval(() => send({ t: 'beat' }), 15_000);
+let activeTools = 0;
+// Keep the stuck watchdog alive while a legitimate long tool (e.g. a build or multi-step UI action) is running.
+const toolBeat = setInterval(() => { if (activeTools > 0) send({ t: 'tick' }); }, 30_000);
 send({ t: 'beat' });
 
 // Old tool results shrink once the run outgrows its budget; the brief and the latest turns stay whole.
@@ -107,7 +111,7 @@ async function run({ agent: a, model: md, content }) {
   const ctl = new AbortController();
   const budget = (md.budget ?? 100_000) * 3.6;
   const common = {
-    model: md.model, system: agentSystem(a.type, { dir: a.dir, userName: a.userName, deliverTo: a.deliverTo, returns: a.returns }), tools, maxTurns: a.maxTurns ?? 80,
+    model: md.model, system: agentSystem(a.type, { dir: a.dir, userName: a.userName, deliverTo: a.deliverTo, returns: a.returns }), tools, maxTurns: a.maxTurns ?? 200,
     thinking: md.thinking ?? undefined, signal: ctl.signal, priorMessages: [], transformContext: (msgs) => trimRun(msgs, budget),
   };
   const Fake = process.env.JARVIS_FAKE_AGENT ? (await import(pathToFileURL(process.env.JARVIS_FAKE_AGENT).href)).default : null;
@@ -134,9 +138,10 @@ async function run({ agent: a, model: md, content }) {
   const once = async (input) => {
     for await (const e of agentEvents(agent.prompt(input))) {
       if (e.type === 'text_delta' || e.type === 'thinking_delta' || e.type === 'toolcall_delta') tick();
-      else if (e.type === 'tool_call_start') send({ t: 'tool', name: e.name });
-      else if (e.type === 'tool_call_end') tick();
-      else if (e.type === 'server_tool_call') send({ t: 'tool', name: 'web_search' });
+      else if (e.type === 'tool_call_start') { activeTools++; send({ t: 'tool', name: e.name }); }
+      else if (e.type === 'tool_call_end') { activeTools = Math.max(0, activeTools - 1); tick(); }
+      else if (e.type === 'server_tool_call') { activeTools++; send({ t: 'tool', name: 'web_search' }); }
+      else if (e.type === 'server_tool_result') { activeTools = Math.max(0, activeTools - 1); tick(); }
       else if (e.type === 'turn_end') { const u = e.usage ?? {}; send({ t: 'turn', usage: { in: (u.inputTokens ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0), out: u.outputTokens ?? 0 } }); }
       else if (e.type === 'max_turns') outOfTurns = true;
       else if (e.type === 'error') throw e.error;

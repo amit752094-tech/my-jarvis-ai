@@ -363,4 +363,18 @@ assert.equal(LOOP_LIMIT, 3);
   assert.deepEqual(got, ['failed', 'failed', 'failed', 'failed', 'failed', 'stuck'], 'three free, then two count toward the click_at goal');
 }
 
+// A long 15-question task with scattered single-miss retries followed by successes never trips STUCK_MESSAGE.
+{
+  let failNext = false;
+  const [act] = guardTools([{ name: 'act_in_app', execute: async () => { if (failNext) { failNext = false; throw new Error('Step 1: no text field called "x" here.'); } return 'In Chrome: done.\nNow showing: Quiz'; } }], { request: () => 1, goals: true });
+  for (let q = 1; q <= 15; q++) {
+    if (q % 3 === 0) {
+      failNext = true;
+      await act.execute({ target: 'front', steps: [{ do: 'click_text', text: `Q${q}` }] }, {}).catch(() => {});
+    }
+    const res = await act.execute({ target: 'front', steps: [{ do: 'click_text', text: `Q${q} retry` }] }, {});
+    assert.equal(res, 'In Chrome: done.\nNow showing: Quiz', `question ${q} should not hit STUCK_MESSAGE`);
+  }
+}
+
 console.log('loop guard tests: passed');

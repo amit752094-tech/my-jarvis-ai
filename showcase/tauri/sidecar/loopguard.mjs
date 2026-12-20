@@ -71,7 +71,7 @@ const REASONS = [
 const reasonOf = (msg) => REASONS.find(([re]) => re.test(msg))?.[1] ?? 'error';
 // The tools whose error wording is Jarvis's own, with what came off the screen or from the model always in quotes.
 // Not run_command or the web tools: their errors carry command output and page text.
-const SCREEN_TOOLS = new Set(['act_in_app', 'read_window', 'take_screenshot', 'list_windows', 'draw']);
+const SCREEN_TOOLS = new Set(['act_in_app', 'read_window', 'read_screen_ocr', 'take_screenshot', 'list_windows', 'draw']);
 /** A failure's words, safe for the log, at most 200 characters. Out: everything from a message's first quote to its
  *  last (quoted text can hold quotes of its own, 5' 11" tall), and all after a quote left open; the user's name before
  *  "said no"; a window target, password lengths and key names; web addresses, domains, emails and paths. */
@@ -138,7 +138,15 @@ export function guardTools(tools, { log = () => {}, request = () => 0, goals = f
       }
       // A goal that worked starts over (every page of a wizard ends in "Next": one goal, many pages). A check that
       // stopped the call before anything ran (ranNothing: the screenshot was out of date) isn't a try at it, for the first RAN_NOTHING_FREE in a request.
-      if (goals && t.name === 'act_in_app' && !ctx?.signal?.aborted && !(err?.ranNothing && mine.free++ < RAN_NOTHING_FREE)) { if (err) { mine.n++; if (goal) mine.by.set(goal, (mine.by.get(goal) ?? 0) + 1); } else if (goal) mine.by.delete(goal); }
+      if (goals && t.name === 'act_in_app' && !ctx?.signal?.aborted && !(err?.ranNothing && mine.free++ < RAN_NOTHING_FREE)) {
+        if (err) { mine.n++; if (goal) mine.by.set(goal, (mine.by.get(goal) ?? 0) + 1); }
+        else {
+          if (goal) mine.by.delete(goal);
+          // A successful step before hitting stuck resets consecutive failures so scattered retries across
+          // long multi-question tasks (e.g. 15 questions) never accumulate and disable act_in_app mid-way.
+          if (!stuck) mine.n = 0;
+        }
+      }
       if (err) throw err;
       return raw;
     };

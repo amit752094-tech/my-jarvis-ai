@@ -786,6 +786,7 @@ function anim(name, args = {}) {
     }
     case 'list_windows': return { tool: 'read', variant: 'many', label: 'checking', detail: 'your windows' };
     case 'read_window': return { tool: 'read', variant: 'search', label: 'reading', detail: String(args.target ?? 'front').slice(0, 24) };
+    case 'read_screen_ocr': return { tool: 'read', variant: 'search', label: 'scanning', detail: String(args.target ?? 'front').slice(0, 24) };
     case 'act_in_app': return { tool: 'write', variant: 'edit', label: 'working in', detail: String(args.target ?? 'front').slice(0, 24) };
     case 'draw': return null; // the drawing is its own thing, not a tool prop
     case 'plan_steps': return null; // drawn as the step trail, not a tool prop
@@ -842,6 +843,7 @@ Speed: ${userName} is waiting, so get them the result in the fewest, quickest st
 On screen or in an app: when asked to do something there, use the screen tools (take_screenshot, read_window, open, act_in_app, draw) directly; never read, search or run commands on Jarvis's own code or tool definitions to work out how they behave (even when that code is in their files): each tool's description is all you need.${MAC ? ' On a Mac, shortcuts use cmd (cmd+a, cmd+right), never control.' : ''}${HANDS_OK ? `
 Filling something in from what you know about ${userName} ("fill this in", "based on what you know about me", a form or a doc with blank lines): read_window that app once to list the blank fields by their labels (a screenshot only if it shows no words). Answer each from the memory section first, else from their second brain with read_file and search_files (its index first, then the note it points to; not run_command), never a guess. Type the exact value as you found it, never shortened or made up; when notes give different names, use the one on their business context card. Then fill them yourself, without asking about each field: a form field with fill; a line in a document like "Name:" with click_text on the label, key end, then type a space and the value; an answer that goes on the line below its question (a question, then a "-" or empty line) with click_text on the question, key down, key end, then type the value; never click_text a single character like "-" (every dash on the page matches it): click the question, then key down; if click_text can't find the words, take_screenshot once and click_at that spot instead; one field per act_in_app call, and check its result shows the value before the next (no screenshot needed, except on a page drawn without readable text like Google Docs, where one take_screenshot at the end checks them all). Never select all or delete what's already there to fill it in. At the end, ask only for the fields you couldn't find, in one short question.` : ''}
 Several things in one request ("do x, then y, then z", numbered steps): do every one, in the order given. Parallel calls are listed in the order given (calls that change things, like opening a page or app or acting in one, run in the order you list them). If a step is blocked, refused or fails, still do the ones after it that don't depend on it, then say which step didn't happen and why. With 3 or more parts, also show them with plan_steps (see its description): it only ever rides along with other tool calls, so it costs no extra time. Before your final reply, check from the tool results that each step was really done.
+Long assignments, math, coding and hard-to-read screens: for multi-question work (e.g. questions 1 to 15), use plan_steps, work through every question in order without skipping or stopping early, and verify each answer before moving to the next. For non-trivial math or code, when editing/commands are allowed, run a quick Python or Node check via run_command to verify the result before answering or submitting. In web code editors (Monaco, CodeMirror, LeetCode, VS Code), prefer act_in_app {do:'paste', text, replace: true} over typing character-by-character so auto-indent and brackets never corrupt the code. If read_window text is incomplete or small formulas, exponents, or code look blurry in a screenshot, zoom in with take_screenshot using region (normalized 0..1 lossless PNG crop) and/or call read_screen_ocr.
 A cookie or consent banner, sign-up pop-up or "open in app" prompt in the way of the task: close it and carry on (for cookies pick the reject or essential-only option, else close; never accept on their behalf), and mention it in a few words. Don't stop to ask about it.
 Personality: ${LOOK_STYLE[config.look] ?? LOOK_STYLE.jarvis} In your own way, you're in ${userName}'s corner and hold them to what they said they'd do (the body tags above are for those moments).
 Name apps and things the way ${userName} knows them (Gmail, the Downloads folder, "that button"), never your tools or steps (no "read_window", "act_in_app", "I'll take a screenshot").
@@ -1006,15 +1008,18 @@ async function agentModel(override) {
 let agentRoute = null;
 // The chat's thinking level (null: off); side calls never think harder than this.
 const CHAT_THINKING = process.env.JARVIS_THINKING === 'off' ? null : process.env.JARVIS_THINKING || 'low';
+// Heavy reasoning slots default to high thinking effort (when thinking isn't globally turned off).
+const HEAVY_THINKING_SLOTS = new Set(['code', 'computer', 'agents', 'sub_builder', 'sub_reviewer']);
 // How hard a model thinks: the effort set for its slot (the default, a heavy job, a backup), within what it supports.
 const levelsOf = (provider, model) => { try { return [...getSupportedThinkingLevels(provider, model)]; } catch { return []; } };
 function thinkingFor(slot, provider, model) {
   const m = getModel(model);
   if (!m?.supportsThinking) return undefined;
   const setting = config.efforts?.[slot] ?? '', supported = levelsOf(provider, model);
-  // No list of levels (a local model): as before, the app's default unless they turned it off.
-  if (!supported.length) return setting === 'off' ? undefined : (setting || CHAT_THINKING) ?? undefined;
-  return resolveEffort(setting, supported, CHAT_THINKING) ?? undefined;
+  const fallback = HEAVY_THINKING_SLOTS.has(slot) && CHAT_THINKING !== null ? 'high' : CHAT_THINKING;
+  // No list of levels (a local model): use the slot default unless they turned it off.
+  if (!supported.length) return setting === 'off' ? undefined : (setting || fallback) ?? undefined;
+  return resolveEffort(setting, supported, fallback) ?? undefined;
 }
 function makeAgent(cc) {
   const m = getModel(config.model);
@@ -1027,7 +1032,7 @@ function makeAgent(cc) {
     system: system(),
     priorMessages: prior,
     tools: config.lite ? tools.filter((t) => LITE_TOOLS.has(t.name)) : tools,
-    maxTurns: config.lite ? LITE_TURNS : 24,
+    maxTurns: config.lite ? LITE_TURNS : 80,
     transformContext: (msgs, o) => {
       const fitted = fitContext(msgs, { budgetTokens: requestBudget(), force: o?.force });
       // Fresh live block every call, on the newest user message; older copies are dropped.
@@ -1479,7 +1484,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   turnVoice = voice;
   if (voice && intro) guideVoices.add(voice.id);
   const spoken = voice && new SpeechText((t) => voice.say(t), speech.localOpts?.());
-  let stalled = false, watch = null, learnAfter = false;
+  let stalled = false, hitMaxTurns = false, watch = null, learnAfter = false;
   try {
     // Voice: a short first line before a tool ("On it, checking Paris.") is a beat: it's spoken, but not
     // shown, so the card or bubble starts with the answer. It shows after all if no tool follows.
@@ -1606,12 +1611,17 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
       }
       else if (e.type === 'server_tool_call' && (spoken?.flush(), releaseBeat(true), voice?.beat(), true)) { ui({ kind: 'agent', e: { type: 'tool', id: e.id, anim: anim('web_search', {}) } }); activity.start(e.id, 'web_search', {}); panel(); }
       else if (e.type === 'server_tool_result') { ui({ kind: 'agent', e: { type: 'tool_end', id: e.toolUseId ?? e.id, isError: false } }); activity.end(e.toolUseId ?? e.id, false); panel(); }
+      else if (e.type === 'max_turns') { hitMaxTurns = true; logLine('max_turns', { turn, calls: use.calls, tools: use.tools, maxTurns: e.maxTurns }); }
       else if (e.type === 'error') throw e.error;
     }
     doneWriting();
     heldThought();
     if (hold != null) { hold += echo.flush(); release(); }
     { const t = echo.flush(); if (!launched) { reply.push(t); lastReply += t; } }
+    if (hitMaxTurns && !stalled && !controller.signal.aborted) {
+      const note = `\n\nI reached the step limit for this turn — say "continue" and I'll pick up right where I left off.`;
+      reply.push(note); lastReply += note;
+    }
     reply.finish();
     const held = cues?.flush(); if (held) showText(held);
     releaseBeat(false);
@@ -1670,8 +1680,8 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     enqueue(r.text, { image: r.image, note: r.note, byVoice: r.byVoice, listenAfter: r.listenAfter, news: r.news });
   }
 }
-const STALL_MS = 120_000;
-const stallMessage = () => `${PROVIDER_LABELS[config.provider] ?? 'The AI'} stopped answering for two minutes, so I gave up on that one. Ask me again?`;
+const STALL_MS = 300_000;
+const stallMessage = () => `${PROVIDER_LABELS[config.provider] ?? 'The AI'} stopped answering for five minutes, so I gave up on that one. Ask me again?`;
 
 // ---------- asking the user (input bubble in the overlay) ----------
 let askSeq = 0;

@@ -758,16 +758,16 @@ func scanText(_ app: AXUIElement, _ w: Win, wantOn: Bool = true, wantOff: Bool =
         visited += 1
         let a = attrs(el, [kAXRoleAttribute, kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXPositionAttribute, kAXSizeAttribute, kAXChildrenAttribute])
         let role = strOf(a[0]) ?? ""
-        if role == "AXStaticText" || role == "AXHeading", let f = frameOf(a[4], a[5]) {
+        if role == "AXStaticText" || role == "AXHeading" || role == "AXTextArea", let f = frameOf(a[4], a[5]) {
             let norm = { (t: String) in t.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression).trimmingCharacters(in: .whitespaces) }
             if win.intersects(f) {
                 if wantOn, visited <= 8000, let t = strOf(a[1]) ?? strOf(a[2]) ?? strOf(a[3]) {
                     let line = norm(t)
-                    if line.count >= 2, seenOn.insert(line).inserted { scan.on.append((f.minY, f.minX, String(line.prefix(160)))) }
+                    if line.count >= 2, seenOn.insert(line).inserted { scan.on.append((f.minY, f.minX, String(line.prefix(1000)))) }
                 }
             } else if wantOff, f.height > 1, let t = strOf(a[1]) ?? strOf(a[2]) {
                 let line = norm(t)
-                if line.count >= 2, seenOff.insert(line).inserted { scan.off.append((f.minY, String(line.prefix(160)))) }
+                if line.count >= 2, seenOff.insert(line).inserted { scan.off.append((f.minY, String(line.prefix(1000)))) }
             }
         }
         if depth < 60, let kids = a[6] as? [AXUIElement] { for k in kids.reversed() { stack.append((k, depth + 1)) } }
@@ -906,6 +906,72 @@ func fitRect(in img: CGImage, area: CGRect, guess g: CGRect) -> CGRect? {
     let join = side < 16 ? 0 : Int((min(3, side * 0.1) * scale).rounded())
     guard let r = fitBox(buf, w, h, gp, join: join) else { return nil }
     return CGRect(x: ox + r.minX / scale, y: oy + r.minY / scale, width: r.width / scale, height: r.height / scale)
+}
+
+/// Parses a normalized crop rectangle "x,y,w,h" (0..1 fractions). Returns nil if malformed or degenerate.
+func parseCrop(_ s: String) -> CGRect? {
+    let parts = s.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+    guard parts.count == 4, parts.allSatisfy({ $0.isFinite }) else { return nil }
+    let x = max(0.0, min(0.99, parts[0]))
+    let y = max(0.0, min(0.99, parts[1]))
+    let w = max(0.0, min(1.0 - x, parts[2]))
+    let h = max(0.0, min(1.0 - y, parts[3]))
+    guard w > 0.01, h > 0.01 else { return nil }
+    return CGRect(x: x, y: y, width: w, height: h)
+}
+
+/// Converts a normalized crop rectangle into clamped integer pixel bounds for an image of (width, height).
+func cropPixelRect(width: Int, height: Int, norm: CGRect) -> CGRect {
+    let iw = Double(max(1, width)), ih = Double(max(1, height))
+    let x = max(0, min(width - 1, Int((norm.minX * iw).rounded(.down))))
+    let y = max(0, min(height - 1, Int((norm.minY * ih).rounded(.down))))
+    let maxW = max(1, width - x), maxH = max(1, height - y)
+    let w = max(1, min(maxW, Int((norm.width * iw).rounded(.up))))
+    let h = max(1, min(maxH, Int((norm.height * ih).rounded(.up))))
+    return CGRect(x: x, y: y, width: w, height: h)
+}
+
+/// Pulls an optional `--crop x,y,w,h` pair out of CLI arguments, leaving positional args intact.
+func extractCropFlag(_ list: [String]) -> (rest: [String], crop: CGRect?, invalid: Bool) {
+    var rest: [String] = [], crop: CGRect? = nil, invalid = false
+    var i = 0
+    while i < list.count {
+        if list[i] == "--crop", i + 1 < list.count {
+            if let c = parseCrop(list[i + 1]) { crop = c } else { invalid = true }
+            i += 2
+        } else {
+            rest.append(list[i])
+            i += 1
+        }
+    }
+    return (rest, crop, invalid)
+}
+
+/// Reads all visible text from a window (or screen), optionally cropped to a normalized region, using accurate Vision OCR
+/// with language correction off so code identifiers and math formulas aren't autocorrected.
+func ocrRead(_ win: Win?, crop: CGRect?) -> String {
+    guard let (full, _) = pixelsOf(win) else { return "" }
+    let img: CGImage
+    if let crop, let cut = full.cropping(to: cropPixelRect(width: full.width, height: full.height, norm: crop)) {
+        img = cut
+    } else {
+        img = full
+    }
+    let req = VNRecognizeTextRequest()
+    req.recognitionLevel = .accurate
+    req.usesLanguageCorrection = false
+    try? VNImageRequestHandler(cgImage: img).perform([req])
+    let items: [(y: CGFloat, x: CGFloat, text: String)] = (req.results ?? []).compactMap { obs in
+        guard let cand = obs.topCandidates(1).first else { return nil }
+        let t = cand.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return nil }
+        let b = obs.boundingBox
+        return (1 - b.maxY, b.minX, t)
+    }
+    let sorted = items.sorted { abs($0.y - $1.y) > 0.012 ? $0.y < $1.y : $0.x < $1.x }
+    let joined = sorted.map { $0.text }.joined(separator: "\n")
+    if joined.count > 16000 { return String(joined.prefix(16000)) + "\n…(truncated)" }
+    return joined
 }
 
 /// A window's own pixels (what a screenshot of it shows, even under other windows), and the area they cover in global
@@ -1595,6 +1661,14 @@ case "--self-test":
     check("without a dialog, the smaller hit still wins", textHitFirst(TextRank(score: 0, dialog: false, web: true, area: 400), TextRank(score: 0, dialog: false, web: true, area: 9000)))
     check("and a closer match still beats a looser one", textHitFirst(TextRank(score: 0, dialog: true, web: true, area: 9000), TextRank(score: 1, dialog: true, web: true, area: 400)))
     check("a sheet or dialog subrole is a dialog in front", isModal("AXSheet", "") && isModal("AXGroup", "AXApplicationDialog") && isModal("AXWindow", "AXDialog") && !isModal("AXGroup", "AXDocument"))
+    // Normalized crop parsing and pixel rectangle mapping (for zoomed screenshots and region OCR).
+    check("parseCrop accepts a valid normalized rect", parseCrop("0.1,0.2,0.5,0.4") == CGRect(x: 0.1, y: 0.2, width: 0.5, height: 0.4))
+    check("parseCrop clamps edges to unit square", {
+        guard let c = parseCrop("-0.1,0.8,0.5,0.5") else { return false }
+        return abs(c.minX - 0.0) < 1e-9 && abs(c.minY - 0.8) < 1e-9 && abs(c.width - 0.5) < 1e-9 && abs(c.height - 0.2) < 1e-9
+    }())
+    check("parseCrop rejects malformed or tiny rects", parseCrop("0.1,0.2") == nil && parseCrop("0.5,0.5,0.005,0.5") == nil && parseCrop("a,b,c,d") == nil)
+    check("cropPixelRect converts and clamps to image size", cropPixelRect(width: 1000, height: 800, norm: CGRect(x: 0.25, y: 0.5, width: 0.5, height: 0.5)) == CGRect(x: 250, y: 400, width: 500, height: 400))
     // Waits after a click or key end early once the page reacts, wherever they are; others always run in full.
     check("wait after a click, before a screenshot, can end early", reactWaits(["click_at", "wait", "take_screenshot"]) == [1])
     check("wait at the end after a key can end early", reactWaits(["fill", "key", "wait"]) == [2])
@@ -1689,12 +1763,33 @@ case "locate":
     out(["ok": true, "window": winInfo(w)])
 
 case "capture":
-    // capture <out> <target> [max]: with max, the image is shrunk here to at most max px on its long side
+    // capture <out> <target> [max] [thumb thumbMax] [--crop x,y,w,h]: with max, the image is shrunk here to at most max px on its long side
     // (in-process, no extra sips runs) and its final pixel size is returned as "pixels".
-    // capture <out> <target> [max] [thumb thumbMax]: thumb is a second, smaller copy for the Sidekick to show.
-    guard args.count >= 3 else { fail("usage: capture <out> <target> [max] [thumb thumbMax]") }
-    let file = args[1], target = args[2], maxPx = args.count >= 4 ? Int(args[3]) : nil
-    let thumb = args.count >= 5 ? args[4] : nil, thumbMax = args.count >= 6 ? Int(args[5]) ?? 900 : 900
+    // With --crop, a lossless source is cropped to the normalized region before saving (PNG when <out> ends in .png).
+    let parsedCap = extractCropFlag(Array(args.dropFirst(1)))
+    if parsedCap.invalid { fail("Invalid --crop region. Use x,y,w,h with values between 0 and 1.") }
+    let capArgs = parsedCap.rest, cropNorm = parsedCap.crop
+    guard capArgs.count >= 2 else { fail("usage: capture <out> <target> [max] [thumb thumbMax] [--crop x,y,w,h]") }
+    let file = capArgs[0], target = capArgs[1], maxPx = capArgs.count >= 3 ? Int(capArgs[2]) : nil
+    let thumb = capArgs.count >= 4 ? capArgs[3] : nil, thumbMax = capArgs.count >= 5 ? Int(capArgs[4]) ?? 900 : 900
+    let wantPng = file.lowercased().hasSuffix(".png")
+    func writeImage(_ img: CGImage, to path: String, png: Bool, quality: Double) -> Bool {
+        let uti = (png ? UTType.png : UTType.jpeg).identifier as CFString
+        guard let dst = CGImageDestinationCreateWithURL(URL(fileURLWithPath: path) as CFURL, uti, 1, nil) else { return false }
+        let props: CFDictionary? = png ? nil : ([kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
+        CGImageDestinationAddImage(dst, img, props)
+        return CGImageDestinationFinalize(dst)
+    }
+    func resizeDown(_ img: CGImage, maxPx: Int?) -> CGImage {
+        guard let maxPx, max(img.width, img.height) > maxPx else { return img }
+        let s = Double(maxPx) / Double(max(img.width, img.height))
+        let nw = max(1, Int((Double(img.width) * s).rounded())), nh = max(1, Int((Double(img.height) * s).rounded()))
+        guard let ctx = CGContext(data: nil, width: nw, height: nh, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return img }
+        ctx.interpolationQuality = .high
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: nw, height: nh))
+        return ctx.makeImage() ?? img
+    }
     func makeThumb() {
         guard let thumb, let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: file) as CFURL, nil) else { return }
         let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: thumbMax, kCGImageSourceCreateThumbnailWithTransform: true]
@@ -1711,8 +1806,24 @@ case "capture":
         let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: maxPx, kCGImageSourceCreateThumbnailWithTransform: true]
         guard let img = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary),
               let dst = CGImageDestinationCreateWithURL(URL(fileURLWithPath: file) as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
-        CGImageDestinationAddImage(dst, img, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
+        CGImageDestinationAddImage(dst, img, [kCGImageDestinationLossyCompressionQuality: 0.90] as CFDictionary)
         return CGImageDestinationFinalize(dst) ? [img.width, img.height] : nil
+    }
+    if let cropNorm {
+        let cropWin: Win? = target == "screen" ? nil : resolve(target)
+        if target != "screen", cropWin == nil { fail("No matching window is open\(target.hasPrefix("app:") ? " for \(target.dropFirst(4))" : "").") }
+        guard let (srcImg, fullArea) = pixelsOf(cropWin),
+              let cropped = srcImg.cropping(to: cropPixelRect(width: srcImg.width, height: srcImg.height, norm: cropNorm)) else {
+            fail("Screen capture failed. Jarvis may need Screen Recording permission.")
+        }
+        let finalImg = resizeDown(cropped, maxPx: maxPx)
+        guard writeImage(finalImg, to: file, png: wantPng, quality: 0.92) else { fail("Couldn't save the cropped screenshot.") }
+        let sub = CGRect(x: fullArea.minX + cropNorm.minX * fullArea.width, y: fullArea.minY + cropNorm.minY * fullArea.height,
+                         width: cropNorm.width * fullArea.width, height: cropNorm.height * fullArea.height)
+        var o: [String: Any] = ["ok": true, "file": file, "pixels": [finalImg.width, finalImg.height], "area": [Int(sub.minX), Int(sub.minY), Int(sub.width), Int(sub.height)]]
+        if let cropWin { o["window"] = winInfo(cropWin) } else { o["what"] = "screen"; o["bounds"] = o["area"] }
+        makeThumb()
+        out(o)
     }
     if target == "screen" {
         // The main display without Jarvis on it (shared/shot.swift); older macOS: screencapture, Jarvis and all.
@@ -1750,7 +1861,7 @@ case "ui":
     // ui <target> controls: just the controls (to re-find ids before acting), without the page's text.
     if args.count >= 3, args[2] == "controls" { out(["ok": true, "window": winInfo(w), "controls": items]) }
     let scan = scanText(uiApp, w)
-    out(["ok": true, "window": winInfo(w), "controls": items, "texts": pageText(uiApp, w, cap: 5000, scan: scan), "elsewhere": offscreenText(uiApp, w, cap: 4000, scan: scan), "note": items.isEmpty ? "This app shares no controls. Use a screenshot plus click at coordinates instead." : ""])
+    out(["ok": true, "window": winInfo(w), "controls": items, "texts": pageText(uiApp, w, cap: 14000, scan: scan), "elsewhere": offscreenText(uiApp, w, cap: 8000, scan: scan), "note": items.isEmpty ? "This app shares no controls. Use a screenshot plus click at coordinates instead." : ""])
 
 case "locate-control":
     guard AXIsProcessTrusted() else { fail("Jarvis needs Accessibility permission to read other apps.") }
@@ -1774,6 +1885,17 @@ case "refine":
         return [r.minX, r.minY, r.width, r.height].map { ($0 * 10).rounded() / 10 }
     }
     out(["ok": true, "boxes": fitted])
+
+case "ocr":
+    // ocr <target> [--crop x,y,w,h]: full-window (or cropped region) accurate OCR with language correction off.
+    let parsedOcr = extractCropFlag(Array(args.dropFirst(1)))
+    if parsedOcr.invalid { fail("Invalid --crop region. Use x,y,w,h with values between 0 and 1.") }
+    guard let ocrTarget = parsedOcr.rest.first else { fail("usage: ocr <target> [--crop x,y,w,h]") }
+    let fullOcrWin: Win? = ocrTarget == "screen" ? nil : resolve(ocrTarget)
+    if ocrTarget != "screen", fullOcrWin == nil { fail("No matching window is open.") }
+    var ocrOut: [String: Any] = ["ok": true, "text": ocrRead(fullOcrWin, crop: parsedOcr.crop)]
+    if let fullOcrWin { ocrOut["window"] = winInfo(fullOcrWin) }
+    out(ocrOut)
 
 case "ocr-find":
     // ocr-find <target> <text> [all]: the text read off a window ('screen': the main display), with exact boxes.
@@ -1888,13 +2010,13 @@ case "act":
         if earlyWaits.contains(i + 1) { sigBefore = pageSig() }
         // A click at a spot only vouches for the typing that follows it (keys like cmd+a and waits in between are fine);
         // any step that moves focus elsewhere ends it.
-        if !["click_at", "key", "wait", "type"].contains(what) { clickedSpot = false }
+        if !["click_at", "key", "wait", "type", "paste"].contains(what) { clickedSpot = false }
         // An earlier step may have switched apps (a click, cmd+tab, Spotlight); check before every action.
         if what != "wait", let front = NSWorkspace.shared.frontmostApplication, let name = handsOff(front.processIdentifier) {
             out(["ok": false, "error": "Blocked for safety: \(name) came to the front, and I never type or click in it.", "done": done])
         }
         // Raw keys and typing land in the front app: if another app took over, stop instead of typing into it.
-        if ["key", "type", "click_at"].contains(what), frontPid() != w.pid, !bringToFront(w, app) {
+        if ["key", "type", "paste", "click_at"].contains(what), frontPid() != w.pid, !bringToFront(w, app) {
             let other = NSWorkspace.shared.frontmostApplication?.localizedName ?? "another app"
             out(["ok": false, "error": "Step \(i + 1): \(other) is in front instead of \(w.app), so I stopped before typing into the wrong app.", "done": done])
         }
@@ -2016,6 +2138,24 @@ case "act":
             }
             let canvas = into.flatMap { str($0, kAXValueAttribute) }.map(onlyInvisible) ?? false
             done.append(hidden ? "typed text (the app doesn't show its fields, so check the result on screen)" : canvas ? "typed text (a page drawn without readable text, so check the result on screen)" : unconfirmed ? TYPED_UNCONFIRMED : "typed text")
+        case "paste":
+            let text = s["text"] as? String ?? ""
+            let replace = (s["replace"] as? Bool) ?? false
+            emitStep(i, "paste", focusedEl(app), text: text)
+            let pb = NSPasteboard.general
+            let prev = pb.string(forType: .string)
+            if replace { _ = pressKey("cmd+a"); Thread.sleep(forTimeInterval: 0.08) }
+            pb.clearContents()
+            pb.setString(text, forType: .string)
+            let mine = pb.changeCount
+            Thread.sleep(forTimeInterval: 0.05)
+            _ = pressKey("cmd+v")
+            Thread.sleep(forTimeInterval: 0.15)
+            if pb.changeCount == mine, let prev {
+                pb.clearContents()
+                pb.setString(prev, forType: .string)
+            }
+            done.append("pasted text")
         case "fill":
             // A form field by its label, placeholder or id: put the cursor in it, replace its text, check it took.
             let text = s["text"] as? String ?? ""

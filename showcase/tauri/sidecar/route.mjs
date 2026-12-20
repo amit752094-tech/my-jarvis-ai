@@ -29,6 +29,9 @@ export const JOB_PATTERNS = {
     /\b(run|execute)\s+(?:the\s+|my\s+|this\s+|a\s+)?(?:\w+\s+)?(?:command|script|tests?|build|code|program)\b/i,
     /\b(stack ?trace|traceback|syntax error|compile error|segfault|npm|pnpm|yarn|pip|brew install|cargo|git|docker|kubectl|python|typescript|javascript|swift|rust|golang|json|yaml|dockerfile|makefile|bash|zsh|ssh|curl|sudo|chmod)\b/i,
     /\b(rename|move|delete|organi[sz]e|sort|tidy|clean up|zip|unzip|copy)\b[^.?!]{0,40}\b(files?|folders?|downloads|directory|directories)\b/i,
+    /\b(solve|calculate|compute|simplify|differentiate|integrate|factor|prove|evaluate)\b[^.?!]{0,50}\b(equation|equations|integral|integrals|derivative|derivatives|matrix|matrices|polynomial|limit|series|probability|math|maths|problem|problems|expression|formula|inequality|system|proof|question|questions)\b/i,
+    /\b(math|maths|algebra|calculus|geometry|trigonometry|statistics|linear algebra|discrete math|algorithm|algorithms|data structures?|leetcode|hackerrank|codeforces|codechef|assignment|homework|worksheet)\b/i,
+    /\bquestions?\s+\d+\s*(?:to|through|-|–)\s*\d+\b/i,
   ],
   draw: [/\b(draw|diagram|sketch|flow ?chart|mind ?map|infographic|timeline|bar chart|pie chart|line graph|illustrate|visuali[sz]e|plot)\b/i],
   web: [
@@ -55,7 +58,7 @@ export function jobKinds(text, { agentCheck = wantsAgent } = {}) {
 
 // The tools that mean a job of that kind is under way (so a follow-up shortly after stays on the same model).
 const TOOL_KIND = {
-  act_in_app: 'computer', read_window: 'computer', list_windows: 'computer', take_screenshot: 'computer',
+  act_in_app: 'computer', read_window: 'computer', read_screen_ocr: 'computer', list_windows: 'computer', take_screenshot: 'computer',
   write_file: 'code', run_command: 'code',
   send_agent: 'agents', draw: 'draw', web_search: 'web', web_fetch: 'web',
 };

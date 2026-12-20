@@ -372,8 +372,8 @@ assert.match(agentSystem('maker', { dir: '/x', returns: 'answer' }), /report is 
   h.emit('close', null, 'SIGKILL'); await tick();
   assert.equal(mgr.get(children[2].sent[0].agent.id).reason, 'Froze (no heartbeat for a minute)');
   t.emit('message', { t: 'tick' });
-  T += 2 * 60_000; t.emit('message', { t: 'beat' }); mgr.check();
-  assert.equal(t.signals.length, 0, 'a heartbeat alone is not progress, but 3 minutes have not passed');
+  T += 7 * 60_000; t.emit('message', { t: 'beat' }); mgr.check();
+  assert.equal(t.signals.length, 0, 'a heartbeat alone is not progress, but 8 minutes have not passed');
   T += 61_000; t.emit('message', { t: 'beat' }); mgr.check(); await tick();
   const tid = t.sent[0].agent.id;
   await until(() => lastOf('fail')?.agent.id === tid);
